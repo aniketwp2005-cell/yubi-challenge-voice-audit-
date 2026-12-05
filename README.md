@@ -56,5 +56,6 @@ docker run --rm yubi-voice-audit:1.0.0
   java -jar target/voice-audit-engine-1.0.0.jar --input calls.jsonl --policy policy.json --out-dir reports
   ```
 - **Run tests only:** `make test`
-- **Launch interactive web dashboard & live `/api/audit` endpoint (`http://localhost:8080`):** `make serve`
+- **Launch real-time streaming web console (`http://localhost:8080`, live SSE + interactive turn tester + stream controls):** `make serve`
+  - Endpoints: `GET /` (Live UI), `GET /api/events` (SSE stream), `GET /api/metrics`, `POST /api/audit`, `POST /api/stream/start`, `POST /api/stream/stop`, `POST /api/stream/burst`
 - **Stress test (250k calls):** `make benchmark-10x`

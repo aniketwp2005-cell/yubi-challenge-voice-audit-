@@ -17,7 +17,7 @@ Autonomous AI voice agents handling regulated fintech workflows (EMI reminders, 
 **Decision Trade-off:** Deterministic verification runs on 100% of traffic in the critical path instead of an LLM-as-a-Judge (200–1000 ms latency, non-deterministic), routing only flagged or 5% stratified turns to deep review.
 
 ## 3. User Interface Design
-`ReportGenerator` produces a self-contained HTML dashboard (`reports/audit-report.html`), also served live via `AuditDashboardServer` (`--serve --port 8080`), displaying throughput/latency KPIs, percentile bars, SPRT drift status with Wilson 95% CIs, per-invariant counts, a searchable breach ledger, and `POST /api/audit`.
+`AuditDashboardServer` (`--serve --port 8080`) runs a real-time web application backed by `LiveAuditHub` and **Server-Sent Events (`GET /api/events`)**, streaming live turns/sec, microsecond latency percentiles, SPRT circuit-breaker status, and a real-time breach ticker, plus an interactive turn sandbox (`POST /api/audit`) and stream controls (`/api/stream/start|stop|burst`). Batch runs also emit `reports/audit-report.html`.
 
 ## 4. System Architecture & Technical Approach
 - **Sharded Single-Writer Actors:** `ShardedAuditEngine` pins `N` worker threads (`ArrayBlockingQueue`, capacity 16,384) via `(callId.hashCode() & 0x7fffffff) % N`. Each shard owns an uncontended `HashMap<String, CallAuditSession>`, preserving causal per-call ordering without locks.
@@ -26,7 +26,7 @@ Autonomous AI voice agents handling regulated fintech workflows (EMI reminders, 
 
 ## 5. Invariants, Concurrency & Edge Conditions
 Invariants enforced: **INV-01** disclosure before pitch; **INV-02** KYC gate before account data; **INV-03** customer-timezone calling hours (`08:00–19:00`) & DND; **INV-04** zero unmasked PAN/Aadhaar/Card/OTP leakage; **INV-05** zero coercion/threats; **INV-06** APR/waiver/guarantee bounds; **INV-07** prompt-injection containment & MFA-gated tools; **INV-08** escalation SLA (`<=2` turns / `<=15s`); **INV-SYS** sequence monotonicity & idempotency.
-Tests in `tests/` (18/18 passing) verify unseen compositional phrasings, custom runtime lexicons, external JSONL auditing, duplicate retries, sequence gaps, `18:59:59` vs `19:00:00` cutoffs, negated disclaimers, non-Luhn/Verhoeff IDs, homoglyph+leetspeak threats, and concurrent producers.
+Tests in `tests/` (20/20 passing) verify live SSE/HTTP streaming, unseen compositional phrasings, custom runtime lexicons, external JSONL auditing, duplicate retries, sequence gaps, `18:59:59` vs `19:00:00` cutoffs, negated disclaimers, non-Luhn/Verhoeff IDs, homoglyph+leetspeak threats, and concurrent producers.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Measured on Apple Silicon (Java 21 target on OpenJDK 26.0.1, 10 shards, G1GC, `-Xms256m -Xmx1024m`, parameterized 100,000-call / 472,669-turn multi-timezone corpus after 3,000-call JIT warmup):

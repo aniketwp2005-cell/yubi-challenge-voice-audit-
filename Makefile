@@ -18,7 +18,7 @@ benchmark-10x: build
 	$(JAVA_BIN) -XX:+UseG1GC -Xms256m -Xmx1024m -jar target/voice-audit-engine-1.0.0.jar --calls 250000 --out-dir reports
 
 serve: build
-	$(JAVA_BIN) -XX:+UseG1GC -Xms256m -Xmx1024m -jar target/voice-audit-engine-1.0.0.jar --calls 100000 --out-dir reports --serve --port 8080
+	$(JAVA_BIN) -XX:+UseG1GC -Xms256m -Xmx1024m -jar target/voice-audit-engine-1.0.0.jar --serve --port 8080
 
 docker-build:
 	docker build -t yubi-voice-audit:1.0.0 .

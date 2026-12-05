@@ -18,6 +18,7 @@ public final class VoiceAuditCli {
 
     public static void main(String[] args) throws Exception {
         long calls = 100_000L;
+        boolean callsExplicit = false;
         int shards = Math.max(2, Runtime.getRuntime().availableProcessors());
         long seed = 20261205L;
         double breachRate = 0.06;
@@ -29,7 +30,10 @@ public final class VoiceAuditCli {
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
-                case "--calls" -> calls = Long.parseLong(args[++i]);
+                case "--calls" -> {
+                    calls = Long.parseLong(args[++i]);
+                    callsExplicit = true;
+                }
                 case "--shards" -> shards = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
                 case "--breach-rate" -> breachRate = Double.parseDouble(args[++i]);
@@ -40,6 +44,15 @@ public final class VoiceAuditCli {
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 default -> throw new IllegalArgumentException("Unknown argument: " + args[i]);
             }
+        }
+
+        if (serve && !callsExplicit && inputJsonl == null) {
+            try (AuditDashboardServer server = new AuditDashboardServer(port, shards, null)) {
+                server.startWithLiveStream(60, 0.04);
+                System.out.printf("VigilantVoice Real-Time Streaming Console listening on http://localhost:%d (Ctrl+C to stop)%n", port);
+                Thread.currentThread().join();
+            }
+            return;
         }
 
         if (inputJsonl != null) {
@@ -151,8 +164,8 @@ public final class VoiceAuditCli {
 
         if (serve) {
             try (AuditDashboardServer server = new AuditDashboardServer(port, shards, report)) {
-                server.start();
-                System.out.printf("Audit Dashboard & Live API listening on http://localhost:%d (Ctrl+C to stop)%n", port);
+                server.startWithLiveStream(60, 0.04);
+                System.out.printf("VigilantVoice Real-Time Streaming Console listening on http://localhost:%d (Ctrl+C to stop)%n", port);
                 Thread.currentThread().join();
             }
         }
