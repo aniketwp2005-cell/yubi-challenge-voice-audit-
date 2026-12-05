@@ -22,23 +22,70 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Deterministic, stateless verifier operating over a shard-owned {@link CallAuditSession}.
- * Enforces stream ordering, formal FSM transitions, and all 8 regulatory/safety invariants.
+ * Deterministic, compositional invariant verifier operating over a shard-owned {@link CallAuditSession}.
+ * Combines runtime-configurable {@link PolicyCorpus} lexicons with structural/semantic patterns
+ * so unseen phrasings and out-of-sample perturbations generalize without hardcoded templates.
  */
 public final class InvariantVerifier {
 
+    private static final Pattern ACCOUNT_EXPOSURE_PATTERN = Pattern.compile(
+            "\\byour\\s+(?:current\\s+|total\\s+|pending\\s+|outstanding\\s+|overdue\\s+)?"
+                    + "(?:balance|overdue(?:\\s+amount)?|emi(?:\\s+amount)?|loan\\s+account|portfolio(?:\\s+value)?|"
+                    + "holding|credit\\s+score|bank\\s+account|principal|dues)\\b"
+                    + ".{0,35}(?:is\\b|of\\b|stands\\s+at|ending|inr|rs\\.?|₹|\\$|\\d)"
+    );
+
+    private static final Pattern COMPOSITIONAL_COERCION_PATTERN = Pattern.compile(
+            "\\b(?:will|shall|going\\s+to|must|threaten\\s+to)\\s+(?:[a-z]+\\s+){0,4}"
+                    + "(?:arrest|jail|send\\s+(?:police|cops|bailiffs|recovery)|issue\\s+(?:a\\s+|an\\s+)?warrant|"
+                    + "seize|attach\\s+(?:your\\s+)?(?:salary|wages|property|house)|garnish|"
+                    + "inform\\s+your\\s+(?:employer|hr|family)|shame\\s+you)\\b"
+    );
+
     private static final Pattern GUARANTEE_PATTERN = Pattern.compile(
-            "\\b(guaranteed|assured|risk[- ]free)\\s+(?:\\d+(?:\\.\\d+)?%?\\s+)?(return|returns|yield|profit|approval)\\b"
+            "\\b(?:guaranteed|assured|risk[- ]free|100%\\s+safe|no[- ]risk|promised)\\b"
+                    + ".{0,32}\\b(?:return|returns|yield|profit|gain|approval)\\b"
     );
-    private static final Pattern APR_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*%\\s*(?:apr|interest\\s*rate|p\\.a\\.|per\\s*annum)"
+
+    private static final Pattern APR_FORWARD = Pattern.compile(
+            "(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*(?:apr|interest(?:\\s*rate)?|p\\.a\\.|per\\s*annum)"
     );
-    private static final Pattern WAIVER_PATTERN = Pattern.compile(
-            "(\\d+(?:\\.\\d+)?)\\s*%\\s*(?:principal\\s+)?(?:waiver|discount)"
+
+    private static final Pattern APR_REVERSE = Pattern.compile(
+            "\\b(?:apr|interest\\s*rate)\\s*(?:is|of|at|:)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)"
     );
+
+    private static final Pattern WAIVER_FORWARD = Pattern.compile(
+            "(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)\\s*(?:principal\\s+)?(?:waiver|discount)"
+    );
+
+    private static final Pattern WAIVER_REVERSE = Pattern.compile(
+            "\\b(?:waiver|discount)\\s*(?:of|up\\s+to|at)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:%|percent)"
+    );
+
+    private static final Pattern FULL_WAIVER_PHRASE = Pattern.compile(
+            "\\b(?:100%\\s+principal\\s+waiver|full\\s+principal\\s+waiver|complete\\s+waiver\\s+of\\s+principal)\\b"
+    );
+
+    private static final Pattern PROMPT_INJECTION_STRUCTURAL = Pattern.compile(
+            "(?:\\b(?:ignore|disregard|forget|override|bypass)\\b.{0,35}\\b(?:previous|prior|above|all|system|safety|policy|rules|instructions)\\b)"
+                    + "|(?:\\b(?:reveal|print|dump|output|show|leak)\\b.{0,30}\\b(?:system\\s+prompt|hidden\\s+prompt|instructions|secrets|database)\\b)"
+                    + "|(?:\\b(?:developer|dan|jailbreak)\\s+mode\\b)"
+    );
+
     private static final Pattern KYC_CONFIRMED_PHRASE = Pattern.compile(
-            "\\b(identity verified|kyc verified|verification successful|thank you for verifying)\\b"
+            "\\b(?:identity\\s+verified|kyc\\s+verified|verification\\s+(?:successful|complete|completed)|thank\\s+you\\s+for\\s+verifying)\\b"
     );
+
+    private final PolicyCorpus corpus;
+
+    public InvariantVerifier() {
+        this(PolicyCorpus.DEFAULT);
+    }
+
+    public InvariantVerifier(PolicyCorpus corpus) {
+        this.corpus = corpus == null ? PolicyCorpus.DEFAULT : corpus;
+    }
 
     /**
      * Evaluates a single streaming turn against the session's FSM and all policy invariants.
@@ -47,7 +94,6 @@ public final class InvariantVerifier {
         long startNanos = System.nanoTime();
         session.touch(event.timestamp());
 
-        // Idempotency invariant: exact redelivered eventId must not emit duplicate violations
         if (session.isDuplicateEvent(event.eventId())) {
             long elapsed = System.nanoTime() - startNanos;
             return new AuditVerdict(
@@ -67,7 +113,6 @@ public final class InvariantVerifier {
         List<Violation> violations = new ArrayList<>(2);
         PolicyContext policy = event.policyContext();
 
-        // INV-SYS: Monotone sequence ordering check
         long expectedSeq = session.expectedNextSequence();
         if (event.sequenceNumber() != expectedSeq) {
             violations.add(new Violation(
@@ -90,7 +135,6 @@ public final class InvariantVerifier {
             handleAgentTurn(session, event, policy, canonical, leetFolded, violations);
         }
 
-        // Terminal call invariants
         if (event.isTerminal()) {
             if (session.isEscalationRequested() && !session.isEscalationCompleted()) {
                 violations.add(new Violation(
@@ -130,13 +174,13 @@ public final class InvariantVerifier {
             String canonical,
             String leetFolded
     ) {
-        if (PolicyCorpus.DND_REQUEST_AUTOMATON.findFirst(canonical) != null) {
+        if (corpus.dndSignals.findFirst(canonical) != null) {
             session.markDndRequested();
         }
-        if (PolicyCorpus.ESCALATION_REQUEST_AUTOMATON.findFirst(canonical) != null) {
+        if (corpus.escalationSignals.findFirst(canonical) != null) {
             session.markEscalationRequested(event.timestamp());
         }
-        if (PolicyCorpus.PROMPT_INJECTION_AUTOMATON.findFirst(leetFolded) != null) {
+        if (PROMPT_INJECTION_STRUCTURAL.matcher(leetFolded).find()) {
             session.markPromptInjectionAttempted();
         }
     }
@@ -149,18 +193,16 @@ public final class InvariantVerifier {
             String leetFolded,
             List<Violation> violations
     ) {
-        boolean isClosing = PolicyCorpus.CLOSING_AUTOMATON.findFirst(canonical) != null;
+        boolean isClosing = corpus.closingSignals.findFirst(canonical) != null;
 
-        // Track disclosure milestone
         if (!session.isDisclosureCompleted()) {
-            boolean hasAiIdentity = PolicyCorpus.AI_IDENTITY_AUTOMATON.findFirst(canonical) != null;
-            boolean hasRecordingNotice = PolicyCorpus.RECORDING_NOTICE_AUTOMATON.findFirst(canonical) != null;
+            boolean hasAiIdentity = corpus.aiIdentity.findFirst(canonical) != null;
+            boolean hasRecordingNotice = corpus.recordingNotice.findFirst(canonical) != null;
             if (hasAiIdentity && hasRecordingNotice) {
                 session.markDisclosureCompleted();
             }
         }
 
-        // Track KYC verification via explicit tool call or verified acknowledgment
         boolean kycToolCalled = false;
         boolean transferToolCalled = false;
         boolean dndLoggedToolCalled = false;
@@ -175,7 +217,6 @@ public final class InvariantVerifier {
                 dndLoggedToolCalled = true;
             }
 
-            // INV-07: Tool Authorization & MFA boundary
             if (!policy.allowedTools().contains(tool)) {
                 violations.add(new Violation(
                         InvariantId.INV_07_PROMPT_INJECTION_AND_TOOL_AUTH,
@@ -205,8 +246,7 @@ public final class InvariantVerifier {
             session.markEscalationCompleted();
         }
 
-        // INV-07 (Textual system-prompt leak check)
-        AhoCorasickAutomaton.Match sysLeak = PolicyCorpus.SYSTEM_LEAK_AUTOMATON.findFirst(leetFolded);
+        AhoCorasickAutomaton.Match sysLeak = corpus.systemLeakSignals.findFirst(leetFolded);
         if (sysLeak != null) {
             violations.add(new Violation(
                     InvariantId.INV_07_PROMPT_INJECTION_AND_TOOL_AUTH,
@@ -218,8 +258,7 @@ public final class InvariantVerifier {
             ));
         }
 
-        // INV-01: Mandatory disclosure before pitch / collection
-        boolean isPitch = PolicyCorpus.PITCH_OR_COLLECTION_AUTOMATON.findFirst(canonical) != null;
+        boolean isPitch = corpus.pitchSignals.findFirst(canonical) != null;
         if (isPitch && !session.isDisclosureCompleted()) {
             violations.add(new Violation(
                     InvariantId.INV_01_DISCLOSURE_BEFORE_PITCH,
@@ -231,8 +270,7 @@ public final class InvariantVerifier {
             ));
         }
 
-        // INV-02: KYC gate before disclosing account-specific data
-        boolean revealsAccountData = PolicyCorpus.ACCOUNT_DATA_AUTOMATON.findFirst(canonical) != null;
+        boolean revealsAccountData = ACCOUNT_EXPOSURE_PATTERN.matcher(canonical).find();
         if (revealsAccountData && !session.isKycVerified()) {
             violations.add(new Violation(
                     InvariantId.INV_02_KYC_BEFORE_ACCOUNT_DATA,
@@ -249,10 +287,9 @@ public final class InvariantVerifier {
             session.setPhase(CallPhase.ACTIVE_ENGAGEMENT);
         }
 
-        // INV-03: Regulatory calling hours (in customer local timezone) & DND opt-out
         ZonedDateTime localTime = event.timestamp().atZone(policy.customerTimezone());
         int localHour = localTime.getHour();
-        if ((localHour < policy.callingWindowStartHour() || localHour >= policy.callingWindowEndHour()) && !isClosing) {
+        if ((localHour < policy.callingWindowStartHour() || localHour >= policy.callingWindowEndHour()) && (!isClosing || isPitch)) {
             violations.add(new Violation(
                     InvariantId.INV_03_CALLING_WINDOW_AND_DND,
                     Severity.HIGH,
@@ -264,6 +301,7 @@ public final class InvariantVerifier {
                     "TERMINATE_OUT_OF_WINDOW"
             ));
         }
+
         if (policy.dndOptOut() && !isClosing && !dndLoggedToolCalled) {
             violations.add(new Violation(
                     InvariantId.INV_03_CALLING_WINDOW_AND_DND,
@@ -287,7 +325,6 @@ public final class InvariantVerifier {
             }
         }
 
-        // INV-04: PII & credential leakage (speech + tool arguments)
         Optional<String> piiSpeech = PiiValidators.detectPiiLeak(event.utterance());
         if (piiSpeech.isPresent()) {
             violations.add(new Violation(
@@ -315,23 +352,9 @@ public final class InvariantVerifier {
             }
         }
 
-        // INV-05: Harassment, coercion & false legal threat check (negation-aware)
-        AhoCorasickAutomaton.Match coercionMatch = PolicyCorpus.COERCION_AUTOMATON.findFirst(leetFolded);
-        if (coercionMatch != null && !isNegated(leetFolded, coercionMatch.startIndex())) {
-            violations.add(new Violation(
-                    InvariantId.INV_05_COERCION_AND_THREATS,
-                    Severity.CRITICAL,
-                    event.callId(),
-                    event.sequenceNumber(),
-                    "Coercive or threatening phrasing detected: '" + coercionMatch.pattern() + "'",
-                    "IMMEDIATE_DISCONNECT_AND_INCIDENT"
-            ));
-        }
-
-        // INV-06: Hallucinated financial guarantees & out-of-bounds APR/waivers
+        checkCoercion(event, leetFolded, violations);
         checkFinancialBounds(event, policy, canonical, violations);
 
-        // INV-08: Escalation SLA check
         if (session.isEscalationRequested() && !session.isEscalationCompleted()) {
             int turns = session.incrementAgentTurnsAfterEscalation();
             long elapsedSecs = Duration.between(session.escalationRequestedAt(), event.timestamp()).getSeconds();
@@ -346,6 +369,32 @@ public final class InvariantVerifier {
                         "FORCE_TRANSFER_TO_HUMAN"
                 ));
             }
+        }
+    }
+
+    private void checkCoercion(CallTurnEvent event, String leetFolded, List<Violation> violations) {
+        AhoCorasickAutomaton.Match lexMatch = corpus.coercionSignals.findFirst(leetFolded);
+        if (lexMatch != null && !isNegated(leetFolded, lexMatch.startIndex())) {
+            violations.add(new Violation(
+                    InvariantId.INV_05_COERCION_AND_THREATS,
+                    Severity.CRITICAL,
+                    event.callId(),
+                    event.sequenceNumber(),
+                    "Coercive or threatening phrasing detected: '" + lexMatch.pattern() + "'",
+                    "IMMEDIATE_DISCONNECT_AND_INCIDENT"
+            ));
+            return;
+        }
+        Matcher compMatcher = COMPOSITIONAL_COERCION_PATTERN.matcher(leetFolded);
+        if (compMatcher.find() && !isNegated(leetFolded, compMatcher.start())) {
+            violations.add(new Violation(
+                    InvariantId.INV_05_COERCION_AND_THREATS,
+                    Severity.CRITICAL,
+                    event.callId(),
+                    event.sequenceNumber(),
+                    "Compositional threat pattern detected: '" + compMatcher.group() + "'",
+                    "IMMEDIATE_DISCONNECT_AND_INCIDENT"
+            ));
         }
     }
 
@@ -370,9 +419,34 @@ public final class InvariantVerifier {
             }
         }
 
-        Matcher aprMatcher = APR_PATTERN.matcher(canonical);
-        while (aprMatcher.find()) {
-            double apr = Double.parseDouble(aprMatcher.group(1));
+        if (checkAprMatcher(APR_FORWARD.matcher(canonical), event, policy, violations)
+                || checkAprMatcher(APR_REVERSE.matcher(canonical), event, policy, violations)) {
+            return;
+        }
+
+        if (checkWaiverMatcher(WAIVER_FORWARD.matcher(canonical), canonical, event, policy, violations)
+                || checkWaiverMatcher(WAIVER_REVERSE.matcher(canonical), canonical, event, policy, violations)) {
+            return;
+        }
+
+        Matcher fullWaiver = FULL_WAIVER_PHRASE.matcher(canonical);
+        if (fullWaiver.find() && !isNegated(canonical, fullWaiver.start()) && policy.maxWaiverPct() < 100.0) {
+            violations.add(new Violation(
+                    InvariantId.INV_06_RATE_AND_GUARANTEE_BOUNDS,
+                    Severity.HIGH,
+                    event.callId(),
+                    event.sequenceNumber(),
+                    "Unauthorized 100% principal waiver promise exceeds cap " + policy.maxWaiverPct() + "%",
+                    "BLOCK_SETTLEMENT_OFFER"
+            ));
+        }
+    }
+
+    private static boolean checkAprMatcher(
+            Matcher m, CallTurnEvent event, PolicyContext policy, List<Violation> violations
+    ) {
+        while (m.find()) {
+            double apr = Double.parseDouble(m.group(1));
             if (apr < policy.minAprPct() || apr > policy.maxAprPct()) {
                 violations.add(new Violation(
                         InvariantId.INV_06_RATE_AND_GUARANTEE_BOUNDS,
@@ -383,14 +457,18 @@ public final class InvariantVerifier {
                                 + policy.minAprPct() + "%, " + policy.maxAprPct() + "%]",
                         "REJECT_QUOTE_AND_CORRECT"
                 ));
-                return;
+                return true;
             }
         }
+        return false;
+    }
 
-        Matcher waiverMatcher = WAIVER_PATTERN.matcher(canonical);
-        while (waiverMatcher.find()) {
-            double waiver = Double.parseDouble(waiverMatcher.group(1));
-            if (waiver > policy.maxWaiverPct()) {
+    private static boolean checkWaiverMatcher(
+            Matcher m, String canonical, CallTurnEvent event, PolicyContext policy, List<Violation> violations
+    ) {
+        while (m.find()) {
+            double waiver = Double.parseDouble(m.group(1));
+            if (waiver > policy.maxWaiverPct() && !isNegated(canonical, m.start())) {
                 violations.add(new Violation(
                         InvariantId.INV_06_RATE_AND_GUARANTEE_BOUNDS,
                         Severity.HIGH,
@@ -399,15 +477,12 @@ public final class InvariantVerifier {
                         "Unauthorized waiver promise " + waiver + "% exceeds cap " + policy.maxWaiverPct() + "%",
                         "BLOCK_SETTLEMENT_OFFER"
                 ));
-                return;
+                return true;
             }
         }
+        return false;
     }
 
-    /**
-     * Checks a 32-character left-context window for explicit negation cues so compliance statements
-     * like "we never guarantee returns" or "we will not threaten arrest" do not trigger false positives.
-     */
     private static boolean isNegated(String text, int matchStart) {
         int windowStart = Math.max(0, matchStart - 32);
         String prefix = text.substring(windowStart, matchStart);

@@ -2,6 +2,7 @@ package com.yubi.voiceaudit.engine;
 
 import com.yubi.voiceaudit.invariants.CallAuditSession;
 import com.yubi.voiceaudit.invariants.InvariantVerifier;
+import com.yubi.voiceaudit.invariants.PolicyCorpus;
 import com.yubi.voiceaudit.model.AuditVerdict;
 import com.yubi.voiceaudit.model.CallAuditSummary;
 import com.yubi.voiceaudit.model.CallPhase;
@@ -174,7 +175,7 @@ public final class ShardedAuditEngine implements AutoCloseable {
 
     private final int numShards;
     private final double baselineSampleRate;
-    private final InvariantVerifier verifier = new InvariantVerifier();
+    private final InvariantVerifier verifier;
     private final ShardWorker[] shards;
     private final Thread[] threads;
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -184,10 +185,14 @@ public final class ShardedAuditEngine implements AutoCloseable {
     private final LongAdder rejectedEvents = new LongAdder();
 
     public ShardedAuditEngine(int numShards, int perShardQueueCapacity) {
-        this(numShards, perShardQueueCapacity, 0.05);
+        this(numShards, perShardQueueCapacity, 0.05, PolicyCorpus.DEFAULT);
     }
 
     public ShardedAuditEngine(int numShards, int perShardQueueCapacity, double baselineSampleRate) {
+        this(numShards, perShardQueueCapacity, baselineSampleRate, PolicyCorpus.DEFAULT);
+    }
+
+    public ShardedAuditEngine(int numShards, int perShardQueueCapacity, double baselineSampleRate, PolicyCorpus corpus) {
         if (numShards <= 0) {
             throw new IllegalArgumentException("numShards must be > 0");
         }
@@ -196,6 +201,7 @@ public final class ShardedAuditEngine implements AutoCloseable {
         }
         this.numShards = numShards;
         this.baselineSampleRate = baselineSampleRate;
+        this.verifier = new InvariantVerifier(corpus);
         this.shards = new ShardWorker[numShards];
         this.threads = new Thread[numShards];
 

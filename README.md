@@ -51,6 +51,10 @@ docker run --rm yubi-voice-audit:1.0.0
 ```
 
 ### Additional Commands
+- **Audit an external JSONL call stream with custom runtime policy:**
+  ```bash
+  java -jar target/voice-audit-engine-1.0.0.jar --input calls.jsonl --policy policy.json --out-dir reports
+  ```
 - **Run tests only:** `make test`
 - **Launch interactive web dashboard & live `/api/audit` endpoint (`http://localhost:8080`):** `make serve`
 - **Stress test (250k calls):** `make benchmark-10x`

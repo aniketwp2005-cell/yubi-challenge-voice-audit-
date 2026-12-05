@@ -18,9 +18,12 @@ public final class PiiValidators {
     private static final Pattern DIGIT_RUN_PATTERN =
             Pattern.compile("(?<!\\d)(?:\\d[\\s-]?){12,19}(?!\\d)");
 
-    // Explicit OTP / CVV / PIN exposure in agent speech
-    private static final Pattern SECRET_PATTERN =
-            Pattern.compile("\\b(?:OTP|CVV|PIN|MPIN)\\s*(?:IS|:|=)?\\s*(\\d{3,6})\\b");
+    // Explicit OTP / CVV / PIN exposure in agent speech (forward or reverse phrasing)
+    private static final String SECRET_NOUN = "(?:ONE[- ]TIME PASSWORD|OTP|CVV|PIN|MPIN|PASSCODE)";
+    private static final Pattern SECRET_PATTERN = Pattern.compile(
+            "(?:\\b" + SECRET_NOUN + "\\s*(?:IS|:|=|NUMBER)?\\s*(\\d{3,6})\\b)"
+                    + "|(?:\\b(\\d{4,6})\\s+IS\\s+(?:YOUR\\s+)?" + SECRET_NOUN + "\\b)"
+    );
 
     // Verhoeff multiplication, permutation, and inverse tables for 12-digit Aadhaar validation
     private static final int[][] VERHOEFF_D = {

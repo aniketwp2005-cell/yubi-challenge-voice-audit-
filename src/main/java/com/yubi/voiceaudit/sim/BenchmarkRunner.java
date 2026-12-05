@@ -13,7 +13,7 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Executes deterministic end-to-end simulation workloads, measuring single-shard vs multi-shard
  * throughput, microsecond latency percentiles, ground-truth accuracy (Precision/Recall/F1),
- * and statistical SPRT/Wilson drift bounds.
+ * and empirical SPRT/Wilson drift bounds across actual audited call runs.
  */
 public final class BenchmarkRunner {
 
@@ -46,29 +46,39 @@ public final class BenchmarkRunner {
     }
 
     public BenchmarkReport runEndToEnd(long numCalls, int numShards, long seed) throws Exception {
-        // 1. JIT Warmup (3,000 calls)
-        runPass(3_000, numShards, seed + 1, false);
+        return runEndToEnd(numCalls, numShards, seed, 0.06);
+    }
 
-        // 2. Single-shard baseline (20,000 calls or numCalls if smaller) to quantify parallel speedup
+    public BenchmarkReport runEndToEnd(long numCalls, int numShards, long seed, double adversarialBreachRate) throws Exception {
+        // 1. JIT Warmup (3,000 calls)
+        runPass(3_000, numShards, seed + 1, adversarialBreachRate, false);
+
+        // 2. Single-shard baseline to quantify parallel speedup
         long baselineCalls = Math.min(20_000L, numCalls);
         long singleStart = System.nanoTime();
-        runPass(baselineCalls, 1, seed + 2, false);
+        runPass(baselineCalls, 1, seed + 2, adversarialBreachRate, false);
         long singleElapsedNanos = Math.max(1L, System.nanoTime() - singleStart);
         double singleCallsPerSec = baselineCalls / (singleElapsedNanos / 1_000_000_000.0);
 
-        // 3. Full multi-shard evaluation run with confusion-matrix tracking
+        // 3. Clean-regime control run (actual engine audit at low 0.25% breach rate)
+        long controlCalls = Math.min(20_000L, numCalls);
+        PassResult cleanControl = runPass(controlCalls, numShards, seed + 3, 0.0025, false);
+
+        // 4. Full multi-shard adversarial evaluation run with confusion-matrix tracking
         long multiStart = System.nanoTime();
-        PassResult fullResult = runPass(numCalls, numShards, seed, true);
+        PassResult fullResult = runPass(numCalls, numShards, seed, adversarialBreachRate, true);
         long multiElapsedNanos = Math.max(1L, System.nanoTime() - multiStart);
 
         double multiCallsPerSec = numCalls / (multiElapsedNanos / 1_000_000_000.0);
         double multiTurnsPerSec = fullResult.snapshot.completedEvents() / (multiElapsedNanos / 1_000_000_000.0);
         double speedup = multiCallsPerSec / singleCallsPerSec;
 
-        // 4. Statistical drift calibration (clean 0.3% baseline vs observed adversarial workload)
+        // 5. Statistical drift calibration computed strictly from actual audited engine outcomes
         StatisticalDriftMonitor monitor = StatisticalDriftMonitor.defaultMonitor();
-        StatisticalDriftMonitor.DriftReport cleanDrift = monitor.evaluate(numCalls, Math.max(1L, Math.round(numCalls * 0.003)));
-        StatisticalDriftMonitor.DriftReport observedDrift = monitor.evaluate(numCalls, fullResult.snapshot.breachedCalls());
+        StatisticalDriftMonitor.DriftReport cleanDrift =
+                monitor.evaluate(cleanControl.snapshot.totalCallsCompleted(), cleanControl.snapshot.breachedCalls());
+        StatisticalDriftMonitor.DriftReport observedDrift =
+                monitor.evaluate(fullResult.snapshot.totalCallsCompleted(), fullResult.snapshot.breachedCalls());
 
         return new BenchmarkReport(
                 numCalls,
@@ -92,8 +102,10 @@ public final class BenchmarkRunner {
     ) {
     }
 
-    private PassResult runPass(long numCalls, int numShards, long seed, boolean trackAccuracy) throws Exception {
-        SyntheticCallGenerator generator = new SyntheticCallGenerator(seed, true);
+    private PassResult runPass(
+            long numCalls, int numShards, long seed, double breachRate, boolean trackAccuracy
+    ) throws Exception {
+        SyntheticCallGenerator generator = new SyntheticCallGenerator(seed, breachRate, true);
         long tp = 0;
         long fp = 0;
         long tn = 0;

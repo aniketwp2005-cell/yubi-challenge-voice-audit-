@@ -3,14 +3,16 @@ package com.yubi.voiceaudit.cli;
 import com.yubi.voiceaudit.model.InvariantId;
 import com.yubi.voiceaudit.report.ReportGenerator;
 import com.yubi.voiceaudit.sim.BenchmarkRunner;
+import com.yubi.voiceaudit.sim.ExternalDatasetAuditor;
 import com.yubi.voiceaudit.ui.AuditDashboardServer;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 
 /**
- * Main entry point for running the 100k-call evaluation suite, exporting JSON/HTML audit artifacts,
- * and optionally starting the live Audit Dashboard HTTP server.
+ * Main entry point supporting both external JSONL dataset auditing (--input / --policy)
+ * and parameterized 100k-call stress benchmarking, plus optional live HTTP UI (--serve).
  */
 public final class VoiceAuditCli {
 
@@ -18,7 +20,10 @@ public final class VoiceAuditCli {
         long calls = 100_000L;
         int shards = Math.max(2, Runtime.getRuntime().availableProcessors());
         long seed = 20261205L;
+        double breachRate = 0.06;
         Path outDir = Path.of("reports");
+        Path inputJsonl = null;
+        Path policyJson = null;
         boolean serve = false;
         int port = 8080;
 
@@ -27,20 +32,50 @@ public final class VoiceAuditCli {
                 case "--calls" -> calls = Long.parseLong(args[++i]);
                 case "--shards" -> shards = Integer.parseInt(args[++i]);
                 case "--seed" -> seed = Long.parseLong(args[++i]);
+                case "--breach-rate" -> breachRate = Double.parseDouble(args[++i]);
                 case "--out-dir" -> outDir = Path.of(args[++i]);
+                case "--input" -> inputJsonl = Path.of(args[++i]);
+                case "--policy" -> policyJson = Path.of(args[++i]);
                 case "--serve" -> serve = true;
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 default -> throw new IllegalArgumentException("Unknown argument: " + args[i]);
             }
         }
 
+        if (inputJsonl != null) {
+            Files.createDirectories(outDir);
+            Path verdictsPath = outDir.resolve("audit-verdicts.jsonl");
+            var ext = ExternalDatasetAuditor.auditJsonl(inputJsonl, policyJson, verdictsPath, shards);
+            var m = ext.snapshot();
+            Files.writeString(outDir.resolve("audit-summary.json"), ReportGenerator.toJson(ext));
+            System.out.printf(Locale.ROOT,
+                    "=== VigilantVoice External JSONL Audit ===%n"
+                            + "Input: %s | Shards: %d | Wall Time: %d ms%n"
+                            + "Calls: %d | Breached Calls: %d | Turns: %d/%d (drops=%d, duplicates=%d)%n"
+                            + "Latency (us): mean=%.2f p50=%d p95=%d p99=%d p99.9=%d%n"
+                            + "SPRT Drift: rate=%.3f%% CI95=[%.3f%%, %.3f%%] -> %s%n"
+                            + "Verdicts written to: %s%n",
+                    inputJsonl, shards, ext.wallTimeMillis(),
+                    m.totalCallsCompleted(), m.breachedCalls(),
+                    m.completedEvents(), m.acceptedEvents(), m.rejectedEvents(), m.duplicateEvents(),
+                    m.meanLatencyMicros(), m.p50LatencyMicros(), m.p95LatencyMicros(),
+                    m.p99LatencyMicros(), m.p999LatencyMicros(),
+                    ext.driftReport().empiricalBreachRate() * 100.0,
+                    ext.driftReport().wilson95Lower() * 100.0,
+                    ext.driftReport().wilson95Upper() * 100.0,
+                    ext.driftReport().decision(),
+                    verdictsPath.toAbsolutePath()
+            );
+            return;
+        }
+
         System.out.printf(Locale.ROOT,
                 "=== VigilantVoice AI Voice Safety & Invariant Verification Engine ===%n"
-                        + "Workload: %,d calls | Shards: %d | Seed: %d%n",
-                calls, shards, seed);
+                        + "Workload: %,d calls | Shards: %d | Seed: %d | BreachRate: %.2f%%%n",
+                calls, shards, seed, breachRate * 100.0);
 
         BenchmarkRunner runner = new BenchmarkRunner();
-        BenchmarkRunner.BenchmarkReport report = runner.runEndToEnd(calls, shards, seed);
+        BenchmarkRunner.BenchmarkReport report = runner.runEndToEnd(calls, shards, seed, breachRate);
         ReportGenerator.writeReports(outDir, report);
 
         var m = report.engineMetrics();
@@ -97,7 +132,7 @@ public final class VoiceAuditCli {
 
         System.out.printf(Locale.ROOT,
                 "%n[SPRT & Statistical Drift Monitor]%n"
-                        + "  Clean 0.3%% Baseline : rate=%.3f%% CI95=[%.3f%%, %.3f%%] LLR=%.2f -> %s%n"
+                        + "  Clean Control Run   : rate=%.3f%% CI95=[%.3f%%, %.3f%%] LLR=%.2f -> %s%n"
                         + "  Adversarial Run     : rate=%.3f%% CI95=[%.3f%%, %.3f%%] LLR=%.2f -> %s%n",
                 report.baselineDrift().empiricalBreachRate() * 100.0,
                 report.baselineDrift().wilson95Lower() * 100.0,
