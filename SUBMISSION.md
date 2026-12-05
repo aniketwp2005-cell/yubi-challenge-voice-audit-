@@ -2,7 +2,7 @@
 **Candidate Name:** ANIKET SAHU
 **Institution & Roll Identifier:** VIT-AP | 23BCE7881
 **GitHub Repository Link:** https://github.com/aniketwp2005-cell/yubi-challenge-voice-audit-
-**Target Commit Hash:** Pending code-freeze SHA
+**Target Commit Hash:** 053487e55f9f8de8b7aad99284f2a2fb29a76211 (code-freeze baseline; final HEAD SHA submitted at freeze)
 
 ## 1. Problem Definition
 Autonomous AI voice agents handling regulated fintech workflows (EMI reminders, collections, wealth advisory, KYC) at 100,000+ daily calls introduce systemic compliance risk. Unaudited agents can leak unmasked PII, pitch before disclosures, violate calling windows/DND opt-outs, hallucinate guaranteed returns, issue coercive threats, or succumb to prompt injections. We must verify 100% of streaming call turns in sub-millisecond latency with zero dropped events and minimal false positives.
